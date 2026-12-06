@@ -16,7 +16,7 @@ const checks=[
   ["signature comparison is constant-time",/timingSafeEqual\(supplied,expected\)/],
   ["five-minute replay window is enforced",/Math\.abs\(Date\.now\(\)\/1000-seconds\)>300/],
   ["event IDs are deduplicated inside transaction",/BEGIN IMMEDIATE[\s\S]*SELECT event_id FROM dataplug_webhook_events WHERE event_id=\?/],
-  ["provider event time is used for ordering",/Date\.parse\(d\.updated_at\|\|event\.created_at\|\|' '\)/],
+  ["provider event time is used for ordering",/Date\\.parse\\(d\\.updated_at\\|\\|event\\.created_at\\|\\|''\\)/],
   ["older supplier events are ignored",/supplierEventMs<storedEventMs[\s\S]*ignored-stale/],
   ["final supplier states are protected",/\['delivered','failed','refunded'\][\s\S]*alreadyFinal/],
   ["supplier refund is not described as customer payout",/customer refund separately/],
