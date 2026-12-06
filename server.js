@@ -318,32 +318,38 @@ app.post('/api/webhooks/dataplug',(req,res)=>{
   if(eventType!=='order.status_changed')return res.status(200).json({ok:true,ignored:true});
   const d=event.data||{},supplierOrderId=String(d.order_id||''),supplierStatus=String(d.status||'').toLowerCase();
   if(!supplierOrderId||!['processing','placed','waiting','unverified','delivered','failed','refunded'].includes(supplierStatus))return res.status(400).json({error:'Missing supplier order reference or invalid status.'});
-  const order=one('SELECT * FROM orders WHERE supplier_order_id=?',supplierOrderId);
-  if(!order)return res.status(404).json({error:'Supplier order not found.'});
+  const supplierEventMs=Date.parse(d.updated_at||event.created_at||'');
+  if(!Number.isFinite(supplierEventMs))return res.status(400).json({error:'Webhook event timestamp is missing or invalid.'});
+  const supplierEventAt=new Date(supplierEventMs).toISOString();
   try{
     db.exec('BEGIN IMMEDIATE');
     const duplicate=one('SELECT event_id FROM dataplug_webhook_events WHERE event_id=?',eventId);
     if(duplicate){db.exec('COMMIT');return res.status(200).json({ok:true,duplicate:true})}
+    const order=one('SELECT * FROM orders WHERE supplier_order_id=?',supplierOrderId);
+    if(!order){db.exec('ROLLBACK');return res.status(404).json({error:'Supplier order not found.'})}
     const finalStatuses=['delivered','failed','refunded'];
     const current=String(order.supplier_status||'').toLowerCase();
     const alreadyFinal=finalStatuses.includes(current);
-    const incomingFinal=finalStatuses.includes(supplierStatus);
-    run('INSERT INTO dataplug_webhook_events(event_id,event_type,order_id,received_at,outcome) VALUES(?,?,?,?,?)',eventId,eventType,order.id,now(),alreadyFinal?'ignored-final':'applied');
-    if(!alreadyFinal){
+    const storedEventMs=Date.parse(order.supplier_updated_at||'');
+    const stale=!alreadyFinal&&Number.isFinite(storedEventMs)&&supplierEventMs<storedEventMs;
+    const outcome=alreadyFinal?'ignored-final':stale?'ignored-stale':'applied';
+    run('INSERT INTO dataplug_webhook_events(event_id,event_type,order_id,received_at,outcome) VALUES(?,?,?,?,?)',eventId,eventType,order.id,now(),outcome);
+    if(!alreadyFinal&&!stale){
       const delivered=supplierStatus==='delivered';
       const failed=supplierStatus==='failed'||supplierStatus==='refunded';
       const uadsStatus=delivered?'Delivered':failed?'Failed':'Processing';
       const deliveryStatus=delivered?'Delivered':failed?'Failed':'Processing';
+      const deliveredAt=now();
       run('UPDATE orders SET supplier_status=?,supplier_updated_at=?,status=?,delivery_status=?,delivered_at=CASE WHEN ?=1 THEN COALESCE(delivered_at,?) ELSE delivered_at END,delivery_reference=COALESCE(delivery_reference,?) WHERE id=?',
-        supplierStatus,now(),uadsStatus,deliveryStatus,delivered?1:0,now(),supplierOrderId,order.id);
+        supplierStatus,supplierEventAt,uadsStatus,deliveryStatus,delivered?1:0,deliveredAt,supplierOrderId,order.id);
       run('INSERT INTO order_events(order_id,status,actor,at) VALUES(?,?,?,?)',order.id,'Supplier status: '+supplierStatus,'dataplug-webhook',now());
       if(delivered)notify(order.customer_id,'Data delivered',order.ref+': DataPlug confirmed delivery to '+order.recipient+'.');
       if(failed)notify(order.customer_id,'Delivery unsuccessful',order.ref+': The supplier could not complete this order. UADS will review the customer refund separately.');
       log('system','dataplug_status_update',order.ref+' -> '+supplierStatus);
     }
     db.exec('COMMIT');
-    return res.status(200).json({ok:true,final:incomingFinal});
-  }catch(e){try{db.exec('ROLLBACK')}catch{};console.error('DataPlug webhook processing failed:',e.message);return res.status(500).json({error:'Webhook processing failed.'})}
+    return res.status(200).json({ok:true,final:finalStatuses.includes(supplierStatus),stale});
+  }catch(e){try{db.exec('ROLLBACK')}catch{};if(e&&e.code==='SQLITE_CONSTRAINT_PRIMARYKEY')return res.status(200).json({ok:true,duplicate:true});console.error('DataPlug webhook processing failed:',e.message);return res.status(500).json({error:'Webhook processing failed.'})}
 });
 
 app.get('/api/admin/settings',A,(req,res)=>{const c=readConfig();res.json({...c,paystackConfigured:!!paystackSecret(),paystackMode:paystackSecret().startsWith('sk_test_')?'Test mode':paystackSecret().startsWith('sk_live_')?'Live mode':'Unknown mode',deliveryMode:'Manual (not automated)'})});
