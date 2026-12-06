@@ -27,9 +27,12 @@ The server captures the original request bytes in the JSON parser's `verify` cal
 - uses constant-time signature comparison;
 - checks that `X-Webhook-Id`, `X-Webhook-Event`, and payload fields agree;
 - accepts `webhook.test` after successful signature verification;
-- records unique event IDs and safely acknowledges valid duplicates;
+- records unique event IDs inside a write transaction and safely acknowledges valid duplicates;
+- compares the supplier-provided `data.updated_at` (falling back to the event creation time) so older out-of-order events are recorded but ignored;
 - maps supplier states to UADS delivery states;
 - never overwrites a supplier final state (delivered, failed, refunded).
+
+A static regression test (`dataplug-webhook-static-test.js`) is included in `npm run test:static`. It checks the receiver's security and ordering safeguards; it is not a substitute for runtime or signed-request integration tests.
 
 ## Important mapping
 
