@@ -302,13 +302,13 @@ app.post('/api/webhooks/dataplug',(req,res)=>{
   const eventId=String(req.get('X-Webhook-Id')||'');
   const eventType=String(req.get('X-Webhook-Event')||'');
   const raw=Buffer.isBuffer(req.rawBody)?req.rawBody:Buffer.alloc(0);
-  if(!/^\d{10,13}$/.test(ts)||!/^evt_[A-Za-z0-9_-]{8,120}$/.test(eventId)||!/^sha256=[a-f0-9]{64}$/i.test(signature)||!raw.length){
+  if(!/^\d{10}$/.test(ts)||!/^evt_[A-Za-z0-9_-]{8,120}$/.test(eventId)||!/^sha256=[a-f0-9]{64}$/i.test(signature)||!raw.length){
     return res.status(401).json({error:'Invalid webhook authentication headers.'});
   }
   const timestamp=Number(ts);
-  const seconds=ts.length===13?timestamp/1000:timestamp;
+  const seconds=timestamp;
   if(!Number.isFinite(seconds)||Math.abs(Date.now()/1000-seconds)>300)return res.status(401).json({error:'Webhook timestamp expired.'});
-  const expected=crypto.createHmac('sha256',secret).update(String(seconds===timestamp?ts:Math.trunc(seconds))+'.').update(raw).digest();
+  const expected=crypto.createHmac('sha256',secret).update(ts+'.').update(raw).digest();
   const supplied=Buffer.from(signature.slice(7),'hex');
   if(supplied.length!==expected.length||!crypto.timingSafeEqual(supplied,expected))return res.status(401).json({error:'Invalid webhook signature.'});
   let event;
