@@ -38,7 +38,8 @@ try{db.exec('ALTER TABLE notifications ADD COLUMN read_at TEXT')}catch(e){if(!/d
 for(const col of ['delivered_at TEXT','delivered_by TEXT','delivery_reference TEXT','delivery_notes TEXT']){try{db.exec('ALTER TABLE orders ADD COLUMN '+col)}catch(e){if(!/duplicate column/i.test(e.message))throw e}}
 for(const col of ['payment_confirmed_at TEXT','delivery_started_at TEXT']){try{db.exec('ALTER TABLE orders ADD COLUMN '+col)}catch(e){if(!/duplicate column/i.test(e.message))throw e}}
 try{db.exec('ALTER TABLE orders ADD COLUMN agent_id TEXT REFERENCES agents(id)')}catch(e){if(!/duplicate column/i.test(e.message))throw e}
-for(const col of ['base_price REAL','selling_price REAL','agent_earning REAL DEFAULT 0']){try{db.exec('ALTER TABLE orders ADD COLUMN '+col)}catch(e){if(!/duplicate column/i.test(e.message))throw e}}
+for(const col of ['base_price REAL','selling_price REAL','agent_earning REAL DEFAULT 0','supplier_order_id TEXT','supplier_status TEXT','supplier_updated_at TEXT']){try{db.exec('ALTER TABLE orders ADD COLUMN '+col)}catch(e){if(!/duplicate column/i.test(e.message))throw e}}
+db.exec(`CREATE TABLE IF NOT EXISTS dataplug_webhook_events(event_id TEXT PRIMARY KEY,event_type TEXT NOT NULL,order_id TEXT,received_at TEXT NOT NULL,outcome TEXT NOT NULL DEFAULT 'received');`)
 
 for(let g=1;g<=30;g++)db.prepare('INSERT OR IGNORE INTO products(gb) VALUES(?)').run(g); // price NULL: owner sets prices
 const q=(s,...a)=>db.prepare(s).all(...a), one=(s,...a)=>db.prepare(s).get(...a), run=(s,...a)=>db.prepare(s).run(...a);
@@ -77,7 +78,7 @@ app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Op
 app.use(express.json({limit:'10kb',verify:(req,res,buf)=>{req.rawBody=Buffer.from(buf)}}));
 const hits=new Map();
 const limit=(name,max,ms)=>(req,res,next)=>{const k=name+req.ip,t=Date.now();let h=(hits.get(k)||[]).filter(x=>t-x<ms);if(h.length>=max)return res.status(429).json({error:'Too many attempts. Please wait a few minutes and try again.'});h.push(t);hits.set(k,h);if(hits.size>1000){for(const [key,items] of hits){if(!items.some(x=>t-x<ms))hits.delete(key);if(hits.size<=800)break;}}next()};
-app.use('/api',(req,res,next)=>{if(req.path==='/paystack/webhook')return next();if(req.method!=='GET'&&req.get('x-requested-with')!=='uads')return res.status(403).json({error:'Request blocked.'});next()});
+app.use('/api',(req,res,next)=>{if(req.path==='/paystack/webhook'||req.path==='/webhooks/dataplug')return next();if(req.method!=='GET'&&req.get('x-requested-with')!=='uads')return res.status(403).json({error:'Request blocked.'});next()});
 const cookie=(req,n)=>((req.headers.cookie||'').split(';').map(s=>s.trim().split('=')).find(p=>p[0]===n)||[])[1];
 const COOK={customer:'uads_s',admin:'uads_a',agent:'uads_agent'};
 function startSession(res,kind,uid){const t=crypto.randomBytes(32).toString('hex'),ex=Date.now()+(kind==='admin'?2:7)*864e5/(kind==='admin'?4:1);
@@ -287,6 +288,64 @@ app.post('/api/admin/login',limit('alogin',8,9e5),(req,res)=>{const a=one('SELEC
   run('UPDATE admins SET failed=0 WHERE id=?',a.id);startSession(res,'admin',a.id);log('admin:'+a.email,'login');res.json({ok:true});});
 app.post('/api/admin/logout',auth('admin'),(req,res)=>{endSession(req,res,'admin');res.json({ok:true})});
 const A=auth('admin');
+
+/**
+ * DataPlug webhook receiver.
+ * Express JSON middleware captures the exact request bytes in req.rawBody.
+ * The signing secret is supplied only through DATAPLUG_WEBHOOK_SECRET.
+ */
+app.post('/api/webhooks/dataplug',(req,res)=>{
+  const secret=process.env.DATAPLUG_WEBHOOK_SECRET||'';
+  if(!secret)return res.status(503).json({error:'Supplier webhook is not configured.'});
+  const ts=String(req.get('X-Webhook-Timestamp')||'');
+  const signature=String(req.get('X-Webhook-Signature')||'');
+  const eventId=String(req.get('X-Webhook-Id')||'');
+  const eventType=String(req.get('X-Webhook-Event')||'');
+  const raw=Buffer.isBuffer(req.rawBody)?req.rawBody:Buffer.alloc(0);
+  if(!/^\d{10,13}$/.test(ts)||!/^evt_[A-Za-z0-9_-]{8,120}$/.test(eventId)||!/^sha256=[a-f0-9]{64}$/i.test(signature)||!raw.length){
+    return res.status(401).json({error:'Invalid webhook authentication headers.'});
+  }
+  const timestamp=Number(ts);
+  const seconds=ts.length===13?timestamp/1000:timestamp;
+  if(!Number.isFinite(seconds)||Math.abs(Date.now()/1000-seconds)>300)return res.status(401).json({error:'Webhook timestamp expired.'});
+  const expected=crypto.createHmac('sha256',secret).update(String(seconds===timestamp?ts:Math.trunc(seconds))+'.').update(raw).digest();
+  const supplied=Buffer.from(signature.slice(7),'hex');
+  if(supplied.length!==expected.length||!crypto.timingSafeEqual(supplied,expected))return res.status(401).json({error:'Invalid webhook signature.'});
+  let event;
+  try{event=JSON.parse(raw.toString('utf8'))}catch{return res.status(400).json({error:'Invalid JSON payload.'})}
+  if(!event||event.id!==eventId||event.event!==eventType)return res.status(400).json({error:'Webhook event headers do not match the payload.'});
+  if(eventType==='webhook.test')return res.status(200).json({ok:true,test:true});
+  if(eventType!=='order.status_changed')return res.status(200).json({ok:true,ignored:true});
+  const d=event.data||{},supplierOrderId=String(d.order_id||''),supplierStatus=String(d.status||'').toLowerCase();
+  if(!supplierOrderId||!['processing','placed','waiting','unverified','delivered','failed','refunded'].includes(supplierStatus))return res.status(400).json({error:'Missing supplier order reference or invalid status.'});
+  const order=one('SELECT * FROM orders WHERE supplier_order_id=?',supplierOrderId);
+  if(!order)return res.status(404).json({error:'Supplier order not found.'});
+  try{
+    db.exec('BEGIN IMMEDIATE');
+    const duplicate=one('SELECT event_id FROM dataplug_webhook_events WHERE event_id=?',eventId);
+    if(duplicate){db.exec('COMMIT');return res.status(200).json({ok:true,duplicate:true})}
+    const finalStatuses=['delivered','failed','refunded'];
+    const current=String(order.supplier_status||'').toLowerCase();
+    const alreadyFinal=finalStatuses.includes(current);
+    const incomingFinal=finalStatuses.includes(supplierStatus);
+    run('INSERT INTO dataplug_webhook_events(event_id,event_type,order_id,received_at,outcome) VALUES(?,?,?,?,?)',eventId,eventType,order.id,now(),alreadyFinal?'ignored-final':'applied');
+    if(!alreadyFinal){
+      const delivered=supplierStatus==='delivered';
+      const failed=supplierStatus==='failed'||supplierStatus==='refunded';
+      const uadsStatus=delivered?'Delivered':failed?'Failed':'Processing';
+      const deliveryStatus=delivered?'Delivered':failed?'Failed':'Processing';
+      run('UPDATE orders SET supplier_status=?,supplier_updated_at=?,status=?,delivery_status=?,delivered_at=CASE WHEN ?=1 THEN COALESCE(delivered_at,?) ELSE delivered_at END,delivery_reference=COALESCE(delivery_reference,?) WHERE id=?',
+        supplierStatus,now(),uadsStatus,deliveryStatus,delivered?1:0,now(),supplierOrderId,order.id);
+      run('INSERT INTO order_events(order_id,status,actor,at) VALUES(?,?,?,?)',order.id,'Supplier status: '+supplierStatus,'dataplug-webhook',now());
+      if(delivered)notify(order.customer_id,'Data delivered',order.ref+': DataPlug confirmed delivery to '+order.recipient+'.');
+      if(failed)notify(order.customer_id,'Delivery unsuccessful',order.ref+': The supplier could not complete this order. UADS will review the customer refund separately.');
+      log('system','dataplug_status_update',order.ref+' -> '+supplierStatus);
+    }
+    db.exec('COMMIT');
+    return res.status(200).json({ok:true,final:incomingFinal});
+  }catch(e){try{db.exec('ROLLBACK')}catch{};console.error('DataPlug webhook processing failed:',e.message);return res.status(500).json({error:'Webhook processing failed.'})}
+});
+
 app.get('/api/admin/settings',A,(req,res)=>{const c=readConfig();res.json({...c,paystackConfigured:!!paystackSecret(),paystackMode:paystackSecret().startsWith('sk_test_')?'Test mode':paystackSecret().startsWith('sk_live_')?'Live mode':'Unknown mode',deliveryMode:'Manual (not automated)'})});
 app.put('/api/admin/settings',A,(req,res)=>{const old=readConfig(),b=req.body||{},c={...old};
 for(const k of ['businessName','description','supportPhone','supportEmail','whatsappLink','supportHours','siteNotice','privacyPolicyUrl','termsUrl','refundPolicyUrl'])if(k in b)c[k]=clean(b[k],k==='siteNotice'?500:k==='description'?300:160);
@@ -438,7 +497,7 @@ app.get('/agents',(req,res)=>res.sendFile(path.join(__dirname,'public','agents.h
 app.use(express.static(path.join(__dirname,'public')));
 app.use((err,req,res,next)=>{console.error(err.message);res.status(err.status||500).json({error:err.status===400?'Bad request.':'Something went wrong. Please try again.'})});
 async function processAutomaticRefunds(){
- const due=q("SELECT o.id order_id,o.ref order_ref,o.customer_id,o.amount,o.payment_confirmed_at,p.reference payment_reference,p.amount payment_amount,r.status refund_status FROM orders o JOIN payments p ON p.id=(SELECT p2.id FROM payments p2 WHERE p2.order_id=o.id AND p2.status='Paid' ORDER BY p2.created_at DESC LIMIT 1) LEFT JOIN agent_auto_refunds r ON r.order_id=o.id WHERE o.payment_status='Paid' AND o.delivery_status<>'Delivered' AND o.status NOT IN('Refunded','Cancelled') AND o.payment_confirmed_at IS NOT NULL AND julianday('now')-julianday(o.payment_confirmed_at)>=8.0/24 AND r.id IS NULL AND NOT EXISTS(SELECT 1 FROM refunds fr WHERE fr.order_id=o.id AND fr.status IN('Requested','Under review','Approved','Processing','Completed')) ORDER BY o.payment_confirmed_at LIMIT 20");
+ const due=q("SELECT o.id order_id,o.ref order_ref,o.customer_id,o.amount,o.payment_confirmed_at,p.reference payment_reference,p.amount payment_amount,r.status refund_status FROM orders o JOIN payments p ON p.id=(SELECT p2.id FROM payments p2 WHERE p2.order_id=o.id AND p2.status='Paid' ORDER BY p2.created_at DESC LIMIT 1) LEFT JOIN agent_auto_refunds r ON r.order_id=o.id WHERE o.payment_status='Paid' AND o.delivery_status<>'Delivered' AND o.status NOT IN('Refunded','Cancelled') AND o.payment_confirmed_at IS NOT NULL AND julianday('now')-julianday(o.payment_confirmed_at)>=13.0/24 AND r.id IS NULL AND NOT EXISTS(SELECT 1 FROM refunds fr WHERE fr.order_id=o.id AND fr.status IN('Requested','Under review','Approved','Processing','Completed')) ORDER BY o.payment_confirmed_at LIMIT 20");
  for(const o of due){const at=now(),amount=Number(o.payment_amount||o.amount),created=run("INSERT OR IGNORE INTO agent_auto_refunds(order_id,payment_reference,amount,status,created_at,updated_at) VALUES(?,?,?,'Queued',?,?)",o.order_id,o.payment_reference,amount,at,at);if(!created.changes)continue;run("UPDATE orders SET status='Refund Pending' WHERE id=? AND payment_status='Paid' AND delivery_status<>'Delivered'",o.order_id);run('INSERT INTO order_events(order_id,status,actor,at) VALUES(?,?,?,?)',o.order_id,'Automatic refund queued after 8-hour delivery limit','system',at);notify(o.customer_id,'Refund being arranged',`${o.order_ref}: Your order was not confirmed delivered within 8 hours. A refund of GH₵ ${amount.toFixed(2)} is being arranged to the original payment method. The money is not yet confirmed returned.`);}
  const queued=q("SELECT r.*,o.customer_id,o.ref order_ref FROM agent_auto_refunds r JOIN orders o ON o.id=r.order_id WHERE r.status='Queued' LIMIT 10");
  for(const r of queued){if(!paystackSecret()){run("UPDATE agent_auto_refunds SET status='Awaiting admin',provider_message=?,updated_at=? WHERE id=?",'Payment provider credentials are not configured; admin action is required.',now(),r.id);continue;}try{const response=await fetch('https://api.paystack.co/refund',{method:'POST',headers:{Authorization:'Bearer '+paystackSecret(),'Content-Type':'application/json'},body:JSON.stringify({transaction:r.payment_reference,amount:Math.round(Number(r.amount)*100)}),signal:AbortSignal.timeout(12000)});const data=await response.json().catch(()=>({}));if(!response.ok||!data.status){run("UPDATE agent_auto_refunds SET status='Awaiting admin',provider_message=?,updated_at=? WHERE id=?",clean(data.message||'Refund request was not accepted by the payment provider.',300),now(),r.id);log('system','auto_refund_needs_admin',r.order_ref);continue;}const providerStatus=String(data.data?.status||'pending').toLowerCase(),done=['processed','success','successful'].includes(providerStatus);run('UPDATE agent_auto_refunds SET status=?,provider_reference=?,provider_message=?,updated_at=?,completed_at=? WHERE id=?',done?'Completed':'Processing',String(data.data?.id||data.data?.refund_reference||''),clean(data.message||providerStatus,300),now(),done?now():null,r.id);if(done){run("UPDATE orders SET status='Refunded' WHERE id=?",r.order_id);run('INSERT INTO order_events(order_id,status,actor,at) VALUES(?,?,?,?)',r.order_id,'Refunded','paystack-refund-confirmed',now());notify(r.customer_id,'Refund completed',`${r.order_ref}: Paystack confirmed a refund of GH₵ ${Number(r.amount).toFixed(2)}.`);}}catch(e){run("UPDATE agent_auto_refunds SET status='Needs verification',provider_message=?,updated_at=? WHERE id=?",'The provider response was uncertain: '+clean(e.message,240)+'. Check the Paystack dashboard before retrying to avoid a duplicate refund.',now(),r.id);}}
