@@ -6,6 +6,62 @@ module.exports=function({app,A,auth,db,q,one,run,log,clean,bad,bcrypt,limit,stro
   const money=n=>'GH₵ '+Number(n||0).toFixed(2);
   const me=req=>one('SELECT * FROM admins WHERE id=?',req.user.id);
 
+  // ---- owner-managed operating expense ledger (GHS)
+  db.exec(`CREATE TABLE IF NOT EXISTS operating_expenses(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_date TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT NOT NULL,
+    amount REAL NOT NULL CHECK(amount>0 AND amount<=100000000),
+    payment_method TEXT NOT NULL DEFAULT 'Other',
+    reference TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Recorded' CHECK(status IN('Recorded','Voided')),
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    voided_by TEXT,
+    voided_at TEXT,
+    void_reason TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_operating_expenses_date ON operating_expenses(expense_date,status);`);
+  const expenseCategories=['Marketing','Internet and communications','Transport','Software and hosting','Bank and payment fees','Office and supplies','Staff and contractor costs','Professional services','Other'];
+  app.get('/api/admin/expenses',A,(req,res)=>{
+    const from=String(req.query.from||'').slice(0,10),to=String(req.query.to||'').slice(0,10);
+    if((from&&!/^\d{4}-\d{2}-\d{2}$/.test(from))||(to&&!/^\d{4}-\d{2}-\d{2}$/.test(to)))return bad(res,'Use YYYY-MM-DD for expense date filters.');
+    const rows=q(`SELECT id,expense_date,category,description,amount,payment_method,reference,status,created_by,created_at,void_reason FROM operating_expenses WHERE (?='' OR expense_date>=?) AND (?='' OR expense_date<=?) ORDER BY expense_date DESC,id DESC LIMIT 500`,from,from,to,to);
+    const total=one(`SELECT COUNT(*) count,COALESCE(SUM(amount),0) amount FROM operating_expenses WHERE status='Recorded' AND (?='' OR expense_date>=?) AND (?='' OR expense_date<=?)`,from,from,to,to);
+    res.json({expenses:rows,summary:{count:total.count,total:Number(total.amount.toFixed(2)),currency:'GHS'},categories:expenseCategories});
+  });
+  app.post('/api/admin/expenses',A,limit('expensecreate',60,36e5),(req,res)=>{
+    const date=String(req.body.expense_date||now().slice(0,10)),category=clean(req.body.category,60),description=clean(req.body.description,240),amount=Number(req.body.amount),method=clean(req.body.payment_method||'Other',40),reference=clean(req.body.reference,100);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)return bad(res,'Enter a valid expense date as YYYY-MM-DD.');
+    if(!expenseCategories.includes(category))return bad(res,'Choose a valid expense category.');
+    if(!description)return bad(res,'Enter what the expense was for.');
+    if(!Number.isFinite(amount)||amount<=0||amount>100000000||Math.round(amount*100)!==amount*100)return bad(res,'Enter a valid amount in Ghana cedis (maximum two decimal places).');
+    if(!['Cash','Mobile Money','Bank transfer','Card','Other'].includes(method))return bad(res,'Choose a valid payment method.');
+    const result=run(`INSERT INTO operating_expenses(expense_date,category,description,amount,payment_method,reference,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)`,date,category,description,amount,method,reference,'admin:'+req.user.email,now());
+    log('admin:'+req.user.email,'operating_expense_recorded',`${date} ${category} GHS ${amount.toFixed(2)}`);
+    res.status(201).json({ok:true,id:Number(result.lastInsertRowid)});
+  });
+  app.post('/api/admin/expenses/:id/void',A,limit('expensevoid',30,36e5),(req,res)=>{
+    const id=Number(req.params.id),reason=clean(req.body.reason,240);
+    if(!Number.isSafeInteger(id)||id<1)return bad(res,'Invalid expense record.');
+    if(reason.length<5)return bad(res,'Give a reason of at least five characters before voiding an expense.');
+    const row=one('SELECT * FROM operating_expenses WHERE id=?',id);if(!row)return bad(res,'Expense record not found.',404);
+    if(row.status==='Voided')return bad(res,'This expense is already voided.',409);
+    run("UPDATE operating_expenses SET status='Voided',voided_by=?,voided_at=?,void_reason=? WHERE id=?",'admin:'+req.user.email,now(),reason,id);
+    log('admin:'+req.user.email,'operating_expense_voided',`${id}: ${reason}`);res.json({ok:true,status:'Voided'});
+  });
+  app.get('/api/admin/financial-summary',A,(req,res)=>{
+    const days=Math.min(365,Math.max(1,Number(req.query.days)||30)),since=new Date(Date.now()-days*864e5).toISOString(),from=since.slice(0,10);
+    const sales=one(`SELECT COUNT(*) orders,COALESCE(SUM(amount),0) collected FROM orders WHERE payment_status='Paid' AND created_at>=?`,since);
+    const delivered=one(`SELECT COUNT(*) orders,COALESCE(SUM(COALESCE(base_price,amount)),0) uads_revenue,COALESCE(SUM(COALESCE(agent_earning,0)),0) agent_earnings FROM orders WHERE payment_status='Paid' AND status='Delivered' AND delivered_at>=?`,since);
+    const exp=one(`SELECT COALESCE(SUM(amount),0) total,COUNT(*) count FROM operating_expenses WHERE status='Recorded' AND expense_date>=?`,from);
+    const costs=resellerData().costs||{},bundleRows=q(`SELECT gb,COUNT(*) qty FROM orders WHERE payment_status='Paid' AND status='Delivered' AND delivered_at>=? GROUP BY gb`,since);
+    let wholesale=0,missing=[];for(const r of bundleRows){const c=costs[String(r.gb)];if(c==null||!Number.isFinite(Number(c)))missing.push(r.gb);else wholesale+=Number(c)*r.qty}
+    const revenue=Number(delivered.uads_revenue),agent=Number(delivered.agent_earnings),expenses=Number(exp.total),profit=revenue-wholesale-agent-expenses;
+    res.json({days,from,currency:'GHS',paid_orders:Number(sales.orders),payments_collected:Number(sales.collected.toFixed(2)),delivered_orders:Number(delivered.orders),uads_revenue:Number(revenue.toFixed(2)),wholesale_cost_entered:Number(wholesale.toFixed(2)),agent_earnings_accrued:Number(agent.toFixed(2)),operating_expenses:Number(expenses.toFixed(2)),expense_records:Number(exp.count),estimated_operating_result:Number(profit.toFixed(2)),bundles_missing_wholesale_cost:missing.sort((a,b)=>a-b),warning:'Estimate only. Missing wholesale costs are excluded, agent earnings are accrued rather than proof of payout, and taxes, payment fees, refunds timing and other liabilities may change the result. Record all costs before relying on this figure.'});
+  });
+
   // ---- two-step login (authenticator app)
   app.get('/api/admin/security',A,(req,res)=>{const a=me(req);res.json({email:a.email,twofa:!!a.totp_enabled})});
   app.post('/api/admin/2fa/setup',A,limit('tfsetup',10,36e5),(req,res)=>{const a=me(req);if(a.totp_enabled)return bad(res,'Two-step login is already on.',409);const secret=totp.newSecret();run('UPDATE admins SET totp_secret=?,totp_enabled=0 WHERE id=?',secret,a.id);res.json({secret,uri:totp.uri(secret,a.email)})});
