@@ -1,6 +1,15 @@
 # UNIQUE AND AUTHORISED DATA SHOP (UADS) — Core Website
 
-This is the consolidated UADS development project.
+## Independent deployment packaging
+
+This ZIP is being prepared as a portable source package for a future, separate official GitHub repository and hosting service. It is not tied to the existing reference Render service. Start with `PORTABLE-DEPLOYMENT-KIT.md` and `ENVIRONMENT-VARIABLES.md` for an official import. The ZIP contains source and tests, but production still requires private credentials, durable database storage, verified provider integrations and an approved deployment.
+
+**Current package:** v1.4.19 — carries forward v1.4.11 webhook hardening and upgrades the UADS customer/admin AI assistant to OpenAI Responses API with stateless requests (`store:false`), usage mapping and clearer provider error handling. This is a reference/testing release; live supplier, Paystack and OpenAI connections remain unverified. v1.4.15 added tested Brotli/gzip compression for eligible public static text assets; v1.4.16 adds the owner-only first-run checklist and preview/confirm CSV price import with atomic rollback; v1.4.17 adds Mobile Money-first Paystack checkout guidance with PIN/OTP and duplicate-payment safeguards. Production performance and Express HTTP integration are not yet verified. See `OPENAI-RESPONSES-API-RELEASE-v1.4.12.md` and `UADS-v1.4.14-OFFSITE-BACKUP-RELEASE-REPORT-2026-12-07.md`.
+
+**Historical v1.4.0 release note:** carries forward the v1.3.9 source baseline and adds three expandable administrator navigation groups, three agent portal navigation groups, a restrained pink accent alongside green/orange, decorated customer/agent bundle cards, a public competitor feature benchmark, and regression tests. Existing business logic is preserved in this UI/research increment. No official network logo assets are claimed as installed, and agent storefront orders remain MTN-only until the required multi-network pricing schema upgrade is completed. Paystack, DATAPLUG, OpenAI, outbound notifications and production deployment are not newly connected by this release. See `COMPETITOR-BENCHMARK-2026-12-06.md`, `UPGRADE-LOG.md`, `IMPLEMENTATION-REPORT.md` and `UADS-FULL-AUDIT-REPORT.md`.
+
+## Master requirements carry-forward
+- Every new and previously agreed idea must be preserved in `UADS-MASTER-IDEA-AND-REQUIREMENTS-REGISTER.md` and the relevant detailed register. Every future ZIP must carry forward all non-superseded requirements and record evidence/status; see the carry-forward checklist.
 
 ## Project structure
 - `server.js` — Express + SQLite backend and API routes
@@ -8,19 +17,22 @@ This is the consolidated UADS development project.
 - `public/app.html` — customer account, orders, refunds, support and administrator application shell
 - `public/play-games.html` — exact Play and Learn Games page supplied by the owner
 - `public/agent-dashboard.html`, `public/agent-store.html`, `public/agents.html` — agent application, dashboard and storefront pages
-- `admin-extras.js` — administrator security, reports and receipt features
+- `admin-extras.js` — administrator security, reports, receipt features and operating-expense ledger
+- `BUSINESS-STARTUP-AND-OPERATIONS.md` — establishment checklist, operating controls and launch gates
+- `public/faq.html` — customer help centre and FAQ
+- `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` — installable public-site PWA shell
 - `totp.js` — authenticator-app two-step login
 - `package.json` — runtime dependencies and test commands
 - `*-test.js` — static and SQLite checks
 
 ## Core business decisions
 - UADS full business name must be visible to customers.
-- Initial catalogue: MTN Ghana, 1GB–30GB. Telecel and AT remain unavailable until separately verified and configured.
-- Supplier integration is intentionally postponed until the core system is tested.
-- Delivery is manual. The website does not send data automatically.
-- Recipient checks validate Ghana mobile format and common MTN prefixes only. They do not prove a SIM is active, eligible, or currently on MTN.
+- Initial catalogue focus: MTN Ghana, 1GB–30GB. Telecel and AirtelTigo packages become customer-orderable only after DATAPLUG mapping and UADS retail prices are configured.
+- A provider-specific JUSTBUY/DATAPLUG Cheap Data API adapter is included for live package lookup, wallet balance, purchase, order tracking and signed webhooks. The API key and webhook secret are server-side only. SIM activity/eligibility verification is not implemented. The supplier API identity and endpoint contract remain unverified; supplier calls are blocked unless the explicit contract-verification gate is enabled after written provider confirmation.
+- Paystack test/live configuration gates, webhook verification, transaction reconciliation and refund submission workflows exist in code; production is not connected until the account holder configures approved live credentials and webhook signing secrets privately.
+- Recipient checks validate Ghana mobile format and common MTN prefixes only. The uploaded DATAPLUG API documentation does not provide SIM activity or eligibility verification.
 - Agent earnings use Option A: agent selling price minus UADS base price. Earnings are not final until delivery is confirmed and refunds are excluded.
-- Unconfirmed paid orders enter the automatic refund workflow after 8 hours. The exact recorded Paystack payment amount is requested. A queued or processing refund is not a completed refund; completion requires provider confirmation.
+- Unconfirmed paid orders enter the automatic refund workflow after 13 hours. Before refunding, UADS cancels only supplier jobs that are still locally queued and have never been submitted. If the supplier request was submitted, accepted or has an uncertain outcome, refund is held for supplier reconciliation; the system must not issue both data and money. A refund lock blocks any further local supplier attempts. The exact recorded Paystack payment amount is requested. A queued or processing refund is not a completed refund; completion requires provider confirmation.
 
 ## Administrator privacy
 - There is no administrator link on the public homepage.
@@ -39,11 +51,16 @@ This is the consolidated UADS development project.
 - Customer order history and public reference-only order tracking
 - Delivery timing fields, manual delivery confirmation, failure history and manual retry
 - Customer refund requests and delivery disputes
-- Eight-hour automatic refund queue and Paystack refund processing
+- Thirteen-hour automatic refund queue and Paystack refund processing
 - Customer in-app notifications and support tickets
 - Agent application, approval, login, storefront, agent prices and Option A earnings
 - Business settings, announcements, system alerts, monitoring and local SQLite backups
 - Admin password change, optional TOTP setup, activity log, CSV export and profit report
+- Administrator-only operating-expense ledger with reason-required voiding and an estimated operating-result summary
+- Isolated SQLite backup restore drill for integrity, core records, settings and foreign-key consistency
+- Health monitoring now reports the remaining off-server/production recovery gap accurately; it no longer claims the isolated restore drill is missing.
+- Customer FAQ/help centre page with ordering, network, payment, delivery, refund and support explanations
+- Installable public-site PWA manifest, install prompt and conservative service worker cache (public shell only; API, account and admin pages are excluded)
 - Play and Learn Games
 
 ## Setup and tests
@@ -52,7 +69,19 @@ This is the consolidated UADS development project.
 - Run `npm test`.
 - Start with `npm start`.
 
-Do not use live payment credentials during testing. The payment initialization route currently accepts Paystack test keys only. Store keys in private host environment settings. Do not accept real customer payments until runtime, payment, refund, backup/restore and mobile-browser tests have passed.
+Use Paystack test credentials for development. The payment code supports live mode only behind explicit production gates: an eligible/approved Paystack account, a live secret key stored privately, NODE_ENV=production, HTTPS PUBLIC_URL and PAYSTACK_LIVE_ENABLED=true. Do not accept real customer payments until Paystack sandbox, webhook, reconciliation, refund, backup/restore and mobile-browser tests have passed.
+
+
+### v1.4.19 — Eight business-growth and trust features
+- Local search landing pages for MTN data customers in Accra and Kumasi, linked from the homepage and sitemap. Pages use honest catalogue-availability language and do not claim UADS is the cheapest.
+- Public service status page backed by a sanitized status endpoint; it distinguishes configured integrations from verified transaction success.
+- Customer delivery timeline page uses the existing reference-plus-recipient-last-four protected tracking endpoint and only displays timestamps actually recorded.
+- Win-back list is limited to customers with explicit marketing opt-in and no paid order for at least 30 days. It creates human-reviewed WhatsApp links only; no messages are sent automatically.
+- Sales by hour and weekday report uses paid orders only.
+- School reopening, Black Friday and Christmas campaign presets save as drafts; a template can create a disabled promo code for review before activation.
+- Agent monthly statement reports paid/delivered sales, Option A commission and withdrawals; CSV download is available.
+- Agent mini-lessons record completion per authenticated agent; badge appears only after all lessons are marked complete.
+- Verification: 16/16 focused static requirement checks, 5/5 focused SQLite behavior checks, full static regression suite, 85 root JavaScript syntax checks and embedded-page syntax checks passed. Authenticated Express/browser runtime and Render deployment are not yet verified.
 
 ## Known launch blockers
 1. Full runtime/API and browser end-to-end tests still need to run in a normal Node.js environment after dependencies install.
@@ -60,9 +89,9 @@ Do not use live payment credentials during testing. The payment initialization r
 3. Customer password-reset delivery is not connected to email or SMS.
 4. SMS/email/WhatsApp outbound notifications are not connected; notifications are in-app only.
 5. SIM active/eligibility verification is not available without a verified carrier/supplier interface.
-6. Supplier API and automatic data fulfilment are not connected, by design.
-7. A separate off-server backup and successful restore drill are still required.
-8. Actual wholesale costs, retail prices, policies, support contacts and tax/accounting treatment must be verified by the business owner with an authorized adult.
+6. The JUSTBUY/DATAPLUG API adapter is implemented, but the supplier account/key, webhook and automatic fulfilment have not yet been connected or live-tested.
+7. A separate off-server backup and a restore drill against the deployed production database are still required; the included isolated SQLite drill is not a production restore test.
+8. Actual wholesale costs, retail prices, policies, support contacts and tax/accounting treatment must be verified by the business owner with an appropriately qualified local professional where required.
 9. The package has not been deployed to Render. A live deployment and production smoke test have not been verified.
 
 ## Morning update — 4 December 2026
@@ -89,3 +118,99 @@ See `UPGRADE-LOG.md` for the cumulative, dated record of changes in each deliver
 - The new agent portal regression checks passed 12/12. The expanded static suite now contains 131 checks.
 - The agent application form was already present in `public/agent-dashboard.html`; applicants submit an application and must wait for administrator approval before agent login becomes available.
 - Full agent registration/approval/login and customer checkout remain unverified at runtime. This evening package has not been deployed.
+
+### Setup readiness check
+After installing dependencies with `npm install`, copy `.env.example` to `.env`, fill only the required server-side values in your private environment, and run `npm run preflight`. The preflight does not reveal secret values. It checks dependencies, private admin path, first-owner seed settings, HTTPS, Paystack test/live gates, the Paystack webhook signing-secret check, the automatic-refund safety gate, supplier HTTPS endpoint and backup-directory privacy. Never commit `.env` or share passwords, API keys, OTPs or PINs.
+
+
+### Latest preflight validation update
+The preflight rejects the sample Paystack key and obvious placeholder administrator passwords. Run `npm run test:static` to execute its five regression checks along with the existing static suite. A passing preflight does not prove that a Paystack account, live payment flow, administrator login or deployment is operational.
+
+## Deployment preflight and storage safety
+Run `npm run preflight` before configuring or deploying the service. The check verifies the supported Node.js version, installed dependencies, administrator seed settings, private administrator path format, Paystack test-key placeholder status, HTTPS public URL, database parent writability, and that both the SQLite database and backup directory are outside `public/`. It also warns when `NODE_ENV` is not `production`; set `NODE_ENV=production` on the live service so session cookies receive the `Secure` attribute. The preflight does not connect Paystack, create accounts, deploy the service, or prove that a backup can be restored.
+
+
+### 5 December 2026 — Backup recovery test upgrade
+- Added `backup-restore-drill-test.js` and wired it into `npm run test:sqlite`.
+- The isolated drill creates a temporary SQLite source database, takes a SQLite online backup, restores a copy to a separate database file, and verifies integrity, representative customer/order/payment/refund/settings records, and foreign-key consistency.
+- This test validates SQLite backup/restore mechanics only. It does not test the live admin backup endpoint, a deployed production database, off-server storage, or disaster-recovery credentials.
+
+
+## Latest merged increment — 5 December 2026 (v1.0.4)
+- The current package combines the APEX 1.0.3 readiness, backup restore, and backup-monitor hardening with the customer Repeat this order improvement.
+- Repeat this order is available only for Paid + Delivered orders, uses current catalogue pricing, blocks unavailable bundles, and requires normal confirmation for a new order.
+- `NEW-IDEAS-ROADMAP.md` tracks all 37 additional ideas. Roadmap entries are not claims of implementation.
+- Run `npm run test:static` to include repeat-order regression checks. Full runtime and production deployment remain separate verification steps.
+
+
+### 5 December 2026 — Financial operations foundation
+- Added an administrator-only operating-expense ledger with date, category, description, amount, payment method and optional receipt reference.
+- Added reason-required voiding instead of silent deletion; all create/void actions are audit logged.
+- Added a financial summary that separates payments collected from delivered-order revenue and estimates an operating result after entered wholesale costs, accrued agent earnings and recorded operating expenses.
+- Added the ledger and summary to the administrator Security & Reports area.
+- Added `BUSINESS-STARTUP-AND-OPERATIONS.md` with establishment, daily/weekly/monthly controls and launch gates.
+- Added six focused static regression checks.
+- Limits: this is not statutory accounting; missing costs and external obligations affect results. No legal registration, tax status, supplier authorization, bank setup, payment activation or production deployment is created by these files.
+
+
+## Latest package update — v1.2.5
+Customer promo codes are wired into standard customer checkout with server-side pricing and transactional usage reservation. Public order tracking now requires the order reference plus the last four recipient digits, uses a rate-limited POST endpoint, and returns limited status information. See `UPGRADE-LOG.md`, `IMPLEMENTATION-REPORT.md` and `UADS-COMPLETION-REGISTER.md` for exact tests and blockers. Runtime HTTP tests, live Paystack/supplier operations and deployment remain unverified.
+
+Accounts are optional (v1.2.6): customers can buy as a guest on the main shop and on agent storefronts by giving a name, phone number and optional email, and can save an account with a password afterwards. Guests cannot use promo codes. Public tracking limits are stored in the database. Run `npm ci` first; `package-lock.json` is included. See `UPGRADE-LOG.md` for details and limits.
+
+Latest package: v1.2.5. See `UPGRADE-LOG.md` and `UADS-COMPLETION-REGISTER.md` for verified changes and outstanding work.
+
+- **Added in v1.1.1:** new price alerts immediately check the current catalogue price and notify the customer if the target is already met; alerts are closed after notification. Admin price updates continue to trigger qualifying saved alerts. Notifications are in-app only.
+- **Added in v1.1.0:** admin catalogue price changes trigger saved customer price alerts.
+- **Added in v1.0.9:** back-in-stock in-app alerts, measured 30-day delivery-time display (minimum five completed orders), and mark-all-notifications-read endpoint.
+
+
+## v1.2.0 integration foundation
+- Paystack production key gate, current timestamped webhook-signature verification, pending-payment reconciliation, provider-backed approved refunds, idempotent refund references and refund reconciliation. Production money movement remains disabled unless the live account and explicit environment gates are configured.
+- JUSTBUY/DATAPLUG Cheap Data API adapter for live package lookup, wallet balance, purchase, order tracking and signed webhooks. The API does not provide SIM activity/eligibility verification. Automatic dispatch is off until private credentials, mappings, wallet funds and an authorised test are confirmed; see `INTEGRATION-CONTRACT.md`.
+- Separate Telecel and AT bundle catalogue and network-aware customer order flow; MTN supplier bundle-code mapping.
+- Static tests cover provider configuration and mocked supplier adapter responses. No live provider call or deployment is claimed.
+
+Verification note: the full static regression suite passes, and the integration schema, dispute, backup and isolated restore smoke tests pass. Runtime API tests still require installing the declared dependencies. No live Paystack or supplier credentials are included.
+
+
+### OpenAI assistants
+Version 1.2.2 adds customer and admin AI assistants. Configure `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) as private server environment variables. The key must never be exposed in browser code or committed. The assistant is advisory only and cannot perform business transactions. See `INTEGRATION-CONTRACT.md`.
+
+
+Latest working source package: v1.3.6 (5 December 2026). See `UPGRADE-LOG.md`, `IMPLEMENTATION-REPORT.md` and `PREDEPLOYMENT-TEST-REPORT.md` for verified delivery lifecycle safeguards and outstanding runtime blockers.
+
+
+## Administrator-initiated refunds (v1.4.6)
+
+An owner administrator can initiate a full refund immediately from any verified paid order in the Orders section, without waiting for the automatic 13-hour eligibility threshold. The action requires a reason and a second confirmation, submits the exact full order amount to the original Paystack transaction, records a stable refund reference before the provider call, blocks duplicate refund records, notifies the customer, and keeps the status Processing until Paystack confirms completion. If the provider response is uncertain, the same reference must be reconciled; do not submit a second refund. This feature requires a working Paystack connection and does not establish that credentials, billing, or production payout are configured.
+
+
+## v1.4.6 — Administrator-initiated full refunds
+
+Owner administrators can issue a full refund immediately for any verified paid order, without waiting for the automatic 13-hour threshold. The action requires a reason and confirmation, submits the exact amount to the original Paystack transaction, prevents duplicate refunds, notifies the customer, and waits for provider confirmation before Completed. Full refunds only; live Paystack operation and production deployment remain unverified.
+
+
+
+## v1.4.9 — OpenAI deployment configuration
+
+Added `OPENAI_API_KEY` as a private, unsynchronised Render Blueprint environment variable and set `OPENAI_MODEL` to the same safe default used in `.env.example` (`gpt-4o-mini`). Added a regression test to prevent the Blueprint and environment example from drifting apart. This prepares configuration only: it does not supply a key, connect to the OpenAI API, verify billing, or prove a live AI request.
+
+## v1.4.8 — Feature visual presentation
+
+Added a separate visual layer for existing customer, agent, administrator, reporting, refund, support, security, backup, monitoring and Play Zone areas. This is a presentation-only change; it does not activate or verify integrations or business workflows. See `FEATURE-VISUAL-RELEASE-v1.4.8.md`.
+
+## Current deployment target (v1.4.11)
+Use the existing Render `UNIQUE-` Free service only. This release intentionally contains no Render Blueprint. See `FREE-RENDER-DEPLOYMENT-v1.4.10.md` and `WEBHOOK-SECURITY-RELEASE-v1.4.11.md`. Local SQLite on Render Free is ephemeral; do not accept real customer payments or rely on customer records until durable storage is solved and verified.
+
+
+Previous Project 1 upgrade: v1.4.13 added the minimal `/health` route, 30-minute stuck-order detection, static asset cache revalidation and records eight new owner-approved features in the master register. See `UADS-v1.4.13-OPERATIONS-RELEASE-REPORT-2026-12-07.md` for honest status; several features remain planned.
+
+
+Latest Project 1 upgrade: v1.4.14 adds encrypted Google Drive off-site backup capability, owner-only manual and bearer-token scheduled upload endpoints, and download/decrypt/checksum verification. It is not connected to a real Drive account and is not production-ready until a live upload, separate restore drill, retention policy and scheduler are verified.
+
+
+Latest Project 1 upgrade: v1.4.16 adds an owner-only first-run setup checklist and CSV price import for MTN, Telecel and AT. CSV upload is preview-only until confirmed, validates headers/rows/prices/network codes/duplicates, binds confirmation to the previewed file SHA-256, and applies all catalogue changes in one SQLite transaction with rollback on failure. MTN stock/price alerts are preserved; agent-specific prices are untouched. Dedicated parser tests pass 10/10, SQLite transaction tests 4/4 and setup static checks 15/15. Express HTTP/browser integration is not yet verified. v1.4.15 compression remains eligible-public-assets-only; its production performance is unmeasured.
+
+
+Latest Project 1 upgrade: v1.4.17 presents Mobile Money as the recommended option on the Paystack hosted checkout when available. The flow does not force an unsupported payment channel, never requests PINs/OTPs, warns customers not to pay again while a payment is uncertain, and validates the hosted URL as HTTPS on a Paystack domain. Focused static tests pass 12/12. Actual merchant Mobile Money availability, sandbox transaction, webhook and browser/Render runtime remain unverified; no deployment was made.

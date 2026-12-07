@@ -8,7 +8,8 @@ const checks=[
  ['primary controls use green brand token',html.includes('background:var(--green)')],
  ['secondary links use darker green token',html.includes('color:var(--green2)')],
  ['orange remains available for accent and focus',html.includes('outline:3px solid var(--orange)')],
- ['legacy pink brand tokens removed',!html.includes('--pink')&&!html.includes('var(--pink)')],
+ ['approved pink accent token is present',html.includes('--pink:#D9468B')],
+ ['pink accent is used for grouped admin navigation focus',html.includes('border-color:var(--pink)')&&html.includes('var(--pink-soft)')],
 ];
 let failed=0;for(const [name,ok] of checks){console.log((ok?'PASS ':'FAIL ')+name);if(!ok)failed++;}
 console.log(`${checks.length-failed}/${checks.length} theme checks passed.`);if(failed)process.exit(1);
